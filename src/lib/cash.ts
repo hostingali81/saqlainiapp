@@ -36,8 +36,7 @@ export const HOLDERS_SHEET = 'CashHolders';
 export const TRANSFERS_SHEET = 'CashTransfers';
 export const ADJUSTMENTS_SHEET = 'CashAdjustments';
 export const SETTLEMENTS_SHEET = 'CashSettlements';
-/** Chanda money sitting in the SaqlainiApp bank account. */
-export const BANK_HOLDER = 'SaqlainiApp (Bank)';
+export { BANK_HOLDER } from '@/lib/cash-holder';
 
 // Column positions (0-based) in the sheets above.
 const CHANDA = { timestamp: 0, name: 1, date: 3, amount: 4, holder: 6 };
@@ -118,6 +117,8 @@ export interface UnassignedEntry {
 }
 
 export interface CashPosition {
+    chandaCollected: number;
+    chandaSpent: number;
     /** Same figure as the public page: all Chanda received - all Chanda-head expenses. */
     chandaAvailable: number;
     holders: HolderBalance[];
@@ -267,6 +268,8 @@ export function computeCashPosition(input: {
 
     const chandaAvailable = chandaIn - chandaOut;
     return {
+        chandaCollected: chandaIn,
+        chandaSpent: chandaOut,
         chandaAvailable,
         holders: [...holders.values()],
         adjustmentsNet,

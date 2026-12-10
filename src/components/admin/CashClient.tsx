@@ -1,444 +1,452 @@
 'use client';
 
-import { useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import type { CashPosition, CashTransfer, CashAdjustment, CashSettlement } from '@/lib/cash';
-import { addCashHolder, updateCashHolderOpening, addCashTransfer, deleteCashTransfer, addCashAdjustment, deleteCashAdjustment, addCashSettlement, deleteCashSettlement } from '@/app/actions/cash';
-import { ChandaHoldersCard, money } from '@/components/admin/ChandaHoldersCard';
+import { useState, type FormEvent, type ReactNode } from 'react';
+import { ArrowRightLeft, ChevronDown, ClipboardCheck, Landmark, Pencil, Scale, UserPlus, Wallet } from 'lucide-react';
+import { addCashAdjustment, addCashHolder, addCashSettlement, addCashTransfer, updateCashHolderOpening } from '@/app/actions/cash';
+import { CashHistory } from '@/components/admin/CashHistory';
+import { money } from '@/components/admin/ChandaHoldersCard';
+import { Field, Modal, Notice, Panel, SubmitButton, inputCls, selectCls } from '@/components/admin/ui';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { EmptyState, Field, IconButton, Modal, Notice, Panel, SubmitButton, inputCls, selectCls, useConfirm } from '@/components/admin/ui';
-import { ArrowRightLeft, ClipboardCheck, Loader2, Pencil, Scale, Trash2, UserPlus, Users, History, ChevronDown } from 'lucide-react';
+import type { CashPosition, HolderBalance } from '@/lib/cash';
+import { BANK_CHANDA_LABEL, BANK_HOLDER, cashHolderLabel } from '@/lib/cash-holder';
 import { formatDMY, formatDMYTime, istToday } from '@/lib/dates';
 import { cn } from '@/lib/utils';
 
-type Tab = 'hisaab' | 'handover' | 'adjustment' | 'naam';
+const summaryClass = 'flex cursor-pointer list-none items-center justify-between gap-3 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden';
+const cashSelectClass = cn(selectCls, 'w-full border px-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50');
 
-const TABS: { id: Tab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-    { id: 'hisaab', label: 'Hisaab', icon: ClipboardCheck },
-    { id: 'handover', label: 'Handover', icon: ArrowRightLeft },
-    { id: 'adjustment', label: 'Adjust', icon: Scale },
-    { id: 'naam', label: 'Naya naam', icon: UserPlus },
-];
+const actions = {
+    transfer: { title: 'Chanda transfer karein', description: 'Pehle se darj Chanda ek naam se doosre naam ya bank mein bhejein.' },
+    settlement: { title: 'Hisaab milayein', description: 'Cash gin kar ya bank ka Chanda hissa check karke rakam darj karein.' },
+    adjustment: { title: 'Balance sudhaarein', description: 'Kisi ek naam ke balance mein rakam jodein ya ghataayein.' },
+    holder: { title: 'Naya naam jodein', description: 'Naye naam ka balance ₹0 se shuru hoga.' },
+    opening: { title: 'Shuru ki rakam badlein', description: 'Jab cash ka hisaab rakhna shuru kiya tha, us waqt ki rakam sudhaarein.' },
+};
 
-export function CashClient({ position, saqlainiAvailable, bankHolder }: {
+type CashAction = { kind: Exclude<keyof typeof actions, 'opening'> } | { kind: 'opening'; name: string; opening: number };
+
+function AmountLine({ label, amount, className }: { label: ReactNode; amount: string; className?: string }) {
+    return (
+        <div className={cn('flex justify-between gap-3', className)}>
+            <dt className="min-w-0">{label}</dt>
+            <dd className="shrink-0 font-semibold tabular-nums">{amount}</dd>
+        </div>
+    );
+}
+
+export function CashClient({ position, saqlainiAvailable }: {
     position: CashPosition;
     saqlainiAvailable: number | null;
-    bankHolder: string;
 }) {
-    const router = useRouter();
-    const names = position.holders.filter(h => h.listed).map(h => h.name);
+    const [activeAction, setActiveAction] = useState<CashAction | null>(null);
+    const [message, setMessage] = useState('');
+    const bank = position.holders.find((holder) => holder.name === BANK_HOLDER);
+    const people = position.holders.filter((holder) => holder.name !== BANK_HOLDER);
+    const cashAvailable = people.reduce((sum, holder) => sum + holder.balance, 0);
+    const bankTotal = bank && saqlainiAvailable !== null ? bank.balance + saqlainiAvailable : null;
+    const hasAdjustments = Math.round(position.adjustmentsNet * 100) !== 0;
+    const gap = Math.round(position.unaccounted * 100) / 100;
+    const missingHolders = position.unassignedEntries.length;
 
-    const [tab, setTab] = useState<Tab>('hisaab');
-    const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-    const [busy, setBusy] = useState(false);
-    const [confirm, confirmDialog] = useConfirm();
-
-    // Handover form
-    const [transfer, setTransfer] = useState({ date: istToday(), from: '', to: '', amount: '', remarks: '' });
-    // Adjustment form
-    const emptyAdjustment = { date: istToday(), holder: '', direction: 'in' as 'in' | 'out', amount: '', reason: '' };
-    const [adjustment, setAdjustment] = useState(emptyAdjustment);
-    // Hisaab milaan form
-    const emptySettlement = { date: istToday(), holder: '', amount: '', note: '' };
-    const [settlement, setSettlement] = useState(emptySettlement);
-    const settlementHolder = position.holders.find(h => h.name === settlement.holder);
-    const settlementDiff = settlementHolder && settlement.amount !== '' ? Number(settlement.amount) - settlementHolder.balance : 0;
-    // New name
-    const [newName, setNewName] = useState('');
-    // Opening edit
-    const [openingEdit, setOpeningEdit] = useState<{ name: string; value: string } | null>(null);
-
-    async function run(action: () => Promise<{ success?: boolean; error?: string; warning?: string }>, done: string, after?: () => void) {
-        setBusy(true);
-        setMessage(null);
-        const result = await action();
-        setBusy(false);
-        if (result.success) {
-            setMessage({ ok: true, text: result.warning ? `${done} ${result.warning}` : done });
-            after?.();
-            router.refresh();
-        } else {
-            setMessage({ ok: false, text: result.error || 'Something went wrong.' });
-        }
+    function openAction(action: CashAction) {
+        setMessage('');
+        setActiveAction(action);
     }
 
-    const holderSelect = (value: string, onChange: (v: string) => void, placeholder: string) => (
-        <Select value={value} onValueChange={onChange}>
-            <SelectTrigger className={selectCls}>
-                <SelectValue placeholder={placeholder} />
-            </SelectTrigger>
-            <SelectContent>
-                {names.map(n => <SelectItem key={n} value={n}>{n}</SelectItem>)}
-            </SelectContent>
-        </Select>
-    );
-
-    /** One history row: what happened on the left, amount + delete on the right. */
-    const historyRow = (key: string, main: React.ReactNode, sub: React.ReactNode, amount: React.ReactNode, onDelete: () => void, label: string) => (
-        <li key={key} className="flex items-center gap-3 px-4 py-3 sm:px-5">
-            <div className="min-w-0 flex-1">
-                <div className="text-sm text-foreground">{main}</div>
-                <div className="mt-0.5 text-xs text-muted-foreground">{sub}</div>
-            </div>
-            <span className="shrink-0 text-sm font-bold">{amount}</span>
-            <IconButton label={label} tone="danger" disabled={busy} onClick={onDelete} className="-mr-2">
-                <Trash2 className="h-4 w-4" />
-            </IconButton>
-        </li>
-    );
+    function editOpening(holder: HolderBalance) {
+        openAction({ kind: 'opening', name: holder.name, opening: holder.opening });
+    }
 
     return (
-        <div className="space-y-5">
-            <ChandaHoldersCard position={position} saqlainiAvailable={saqlainiAvailable} bankHolder={bankHolder} showDetailsLink={false} />
+        <div className="space-y-4 [font-family:system-ui,sans-serif]">
+            <div className="grid items-start gap-3 md:grid-cols-2">
+                <section aria-labelledby="chanda-balance" className="rounded-2xl bg-primary px-4 py-4 text-primary-foreground sm:px-5">
+                    <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                            <h2 id="chanda-balance" className="text-sm font-medium">Chanda ka balance</h2>
+                            <p className="mt-0.5 break-words text-3xl font-bold tabular-nums sm:text-4xl">{money(position.chandaAvailable)}</p>
+                        </div>
+                        <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-white/15">
+                            <Wallet className="size-5" aria-hidden="true" />
+                        </span>
+                    </div>
+                    <p className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-primary-foreground/90">
+                        <span>Kul jama <strong className="tabular-nums">{money(position.chandaCollected)}</strong></span>
+                        <span>Kharch <strong className="tabular-nums">{money(position.chandaSpent)}</strong></span>
+                    </p>
+                    <dl className="mt-3 space-y-2 border-t border-white/25 pt-3 text-sm">
+                        <AmountLine label="Logon ke paas cash" amount={money(cashAvailable)} />
+                        <AmountLine label={BANK_CHANDA_LABEL} amount={bank ? money(bank.balance) : '—'} />
+                        {hasAdjustments && (
+                            <AmountLine label="Cash aur bank mein shamil sudhaar" amount={`${position.adjustmentsNet > 0 ? '+' : ''}${money(position.adjustmentsNet)}`} className="border-t border-white/25 pt-2 text-xs text-primary-foreground/90" />
+                        )}
+                    </dl>
+                </section>
 
-            {/* Entries made after the openings without a holder */}
-            {position.unassignedEntries.length > 0 && (
-                <Notice tone="warning">
-                    <p className="font-semibold">In entries mein &quot;Paisa kiske paas&quot; nahi chuna gaya</p>
-                    <p className="mt-0.5 text-xs">Chanda / Expenses page par Edit karke holder chuniye.</p>
-                    <ul className="mt-2 space-y-1 text-xs">
-                        {position.unassignedEntries.map((e, i) => (
-                            <li key={i}>{e.kind === 'chanda' ? 'Chanda' : 'Kharch'} · {formatDMY(e.date)} · {e.name} · {money(e.amount)}</li>
+                <section aria-labelledby="bank-balance" className="rounded-2xl border border-border/70 bg-card shadow-sm">
+                    <div className="flex items-start justify-between gap-3 px-4 py-4 sm:px-5">
+                        <div className="min-w-0">
+                            <h2 id="bank-balance" className="text-sm font-medium">Bank mein kul</h2>
+                            <p className="mt-0.5 break-words text-3xl font-bold tabular-nums text-primary sm:text-4xl">{bankTotal === null ? '—' : money(bankTotal)}</p>
+                            <p className="mt-1 text-xs text-muted-foreground">App ke hisaab se</p>
+                        </div>
+                        <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                            <Landmark className="size-5" aria-hidden="true" />
+                        </span>
+                    </div>
+                    <dl className="border-t border-border/60 px-4 py-3 text-sm sm:px-5">
+                        <AmountLine label="SaqlainiApp ka paisa" amount={saqlainiAvailable === null ? '—' : money(saqlainiAvailable)} className={bank ? 'pr-7' : undefined} />
+                        {!bank && <AmountLine label="Chanda ka hissa" amount="—" className="mt-2" />}
+                    </dl>
+                    {bank && (
+                        <div className="border-t border-border/60">
+                            <HolderDetails holder={bank} label="Chanda ka hissa" openingAsOf={position.openingAsOf} onEditOpening={() => editOpening(bank)} />
+                        </div>
+                    )}
+                    {bankTotal === null && (
+                        <p className="border-t border-border/60 px-4 py-2 text-xs text-muted-foreground sm:px-5">
+                            {bank ? 'SaqlainiApp ka balance abhi load nahi hua.' : 'Bank mein Chanda ka balance abhi darj nahi hai.'}
+                        </p>
+                    )}
+                </section>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 sm:gap-3">
+                <Button type="button" className="h-auto min-h-11 gap-1.5 whitespace-normal rounded-xl px-2 py-2 text-[13px] leading-tight has-[>svg]:px-2 sm:text-sm" onClick={() => openAction({ kind: 'transfer' })}>
+                    <ArrowRightLeft aria-hidden="true" /> Chanda transfer
+                </Button>
+                <Button type="button" variant="outline" className="h-auto min-h-11 gap-1.5 whitespace-normal rounded-xl px-2 py-2 text-[13px] leading-tight has-[>svg]:px-2 sm:text-sm" onClick={() => openAction({ kind: 'settlement' })}>
+                    <ClipboardCheck aria-hidden="true" /> Hisaab milayein
+                </Button>
+            </div>
+
+            {message && <Notice tone="success" onClose={() => setMessage('')}>{message}</Notice>}
+
+            <Panel title="Cash kiske paas hai?" flush>
+                {people.length === 0 ? (
+                    <div className="p-4 text-sm text-muted-foreground sm:px-5">
+                        <p>Abhi koi naam darj nahi hai.</p>
+                        <Button type="button" variant="link" className="mt-1 h-11 p-0" onClick={() => openAction({ kind: 'holder' })}>
+                            <UserPlus aria-hidden="true" /> Naya naam jodein
+                        </Button>
+                    </div>
+                ) : (
+                    <ul className="divide-y divide-border/60">
+                        {people.map((holder) => (
+                            <li key={holder.name}>
+                                <HolderDetails holder={holder} label={holder.name} openingAsOf={position.openingAsOf} onEditOpening={() => editOpening(holder)} />
+                            </li>
                         ))}
                     </ul>
-                </Notice>
-            )}
-
-            {/* ---------- Per-person breakdown ---------- */}
-            <Panel title="Har aadmi ka hisaab" description="Card kholkar poori detail dekhein." icon={Users} flush>
-                <ul className="divide-y divide-border/60">
-                    {position.holders.map(h => (
-                        <li key={h.name}>
-                            <details className="group">
-                                <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3.5 sm:px-5 [&::-webkit-details-marker]:hidden">
-                                    <div className="min-w-0 flex-1">
-                                        <div className="text-sm font-semibold text-foreground">{h.name}</div>
-                                        {h.lastSettlement && (
-                                            <div className="text-xs text-muted-foreground">Aakhri hisaab {formatDMY(h.lastSettlement.date)} · {money(h.lastSettlement.amount)}</div>
-                                        )}
-                                    </div>
-                                    <span className={cn('text-base font-bold', h.balance < 0 ? 'text-red-600' : 'text-primary')}>{money(h.balance)}</span>
-                                    <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
-                                </summary>
-                                <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 bg-muted/30 px-4 pb-4 pt-3 text-xs sm:px-5">
-                                    <div>
-                                        <dt className="text-muted-foreground">Opening</dt>
-                                        <dd className="flex items-center gap-1 text-sm font-medium">
-                                            {money(h.opening)}
-                                            {h.listed && (
-                                                <IconButton label={`${h.name} ka opening badlein`} className="h-7 w-7"
-                                                    onClick={() => setOpeningEdit({ name: h.name, value: String(h.opening) })}>
-                                                    <Pencil className="h-3.5 w-3.5" />
-                                                </IconButton>
-                                            )}
-                                        </dd>
-                                    </div>
-                                    <div><dt className="text-muted-foreground">Chanda mila</dt><dd className="text-sm font-medium">{money(h.received)}</dd></div>
-                                    <div><dt className="text-muted-foreground">Kharch</dt><dd className="text-sm font-medium">{money(h.spent)}</dd></div>
-                                    <div><dt className="text-muted-foreground">Handover +</dt><dd className="text-sm font-medium">{money(h.transferredIn)}</dd></div>
-                                    <div><dt className="text-muted-foreground">Handover −</dt><dd className="text-sm font-medium">{money(h.transferredOut)}</dd></div>
-                                    <div><dt className="text-muted-foreground">Adjustment</dt><dd className="text-sm font-medium">{h.adjusted > 0 ? '+' : ''}{money(h.adjusted)}</dd></div>
-                                </dl>
-                            </details>
-                        </li>
-                    ))}
-                </ul>
-                {position.openingAsOf && (
-                    <p className="border-t border-border/60 px-4 py-3 text-[11px] text-muted-foreground sm:px-5">
-                        Opening balance {formatDMYTime(position.openingAsOf)} ke hisaab se. Usse pehle ki entries opening mein shamil hain.
-                    </p>
                 )}
             </Panel>
 
-            {message && <Notice tone={message.ok ? 'success' : 'error'} onClose={() => setMessage(null)}>{message.text}</Notice>}
-
-            {/* ---------- Actions ---------- */}
-            <div role="tablist" aria-label="Cash action" className="grid grid-cols-4 gap-1 rounded-xl bg-muted p-1">
-                {TABS.map(t => {
-                    const Icon = t.icon;
-                    const active = tab === t.id;
-                    return (
-                        <button
-                            key={t.id}
-                            type="button"
-                            role="tab"
-                            aria-selected={active}
-                            onClick={() => setTab(t.id)}
-                            className={cn(
-                                'flex flex-col items-center justify-center gap-1 rounded-lg py-2 text-[11px] font-medium leading-none transition-colors sm:flex-row sm:gap-2 sm:text-sm',
-                                active ? 'bg-card text-primary shadow-sm' : 'text-muted-foreground hover:text-foreground'
-                            )}
-                        >
-                            <Icon className="h-4 w-4" />
-                            <span className="truncate">{t.label}</span>
-                        </button>
-                    );
-                })}
-            </div>
-
-            {/* Hisaab milaan: the day someone's money was checked, and what it came to */}
-            {tab === 'hisaab' && (
-                <>
-                    <form
-                        onSubmit={(e) => {
-                            e.preventDefault();
-                            run(() => addCashSettlement(settlement), 'Hisaab darj ho gaya.', () => setSettlement(emptySettlement));
-                        }}
-                    >
-                        <Panel
-                            title="Hisaab milaan"
-                            description={'Jis din kisi ka hisaab hua, wo tareekh aur rakam darj karein. Har aadmi ke naam ke saath "Aakhri hisaab" dikhega.'}
-                            icon={ClipboardCheck}
-                            bodyClassName="space-y-4"
-                        >
-                            <div className="grid gap-4 sm:grid-cols-2">
-                                <Field label="Kiska hisaab" required>
-                                    {holderSelect(settlement.holder, v => setSettlement({ ...settlement, holder: v }), 'Chuniye...')}
-                                </Field>
-                                <Field label="Date" required>
-                                    <Input type="date" value={settlement.date} onChange={(e) => setSettlement({ ...settlement, date: e.target.value })} required className={inputCls} />
-                                </Field>
-                            </div>
-                            <Field
-                                label="Hisaab mein kitna nikla (₹)"
-                                required
-                                hint={settlementHolder && (
-                                    <>
-                                        App ke hisaab se abhi: <strong>{money(settlementHolder.balance)}</strong>
-                                        {settlement.amount !== '' && Math.round(settlementDiff) !== 0 && (
-                                            <span className="text-amber-800"> - farq {settlementDiff > 0 ? '+' : ''}{money(settlementDiff)} adjustment mein darj ho jayega, taaki balance {money(Number(settlement.amount))} ho jaye.</span>
-                                        )}
-                                        {settlement.amount !== '' && Math.round(settlementDiff) === 0 && <span className="text-emerald-700"> - bilkul mil raha hai.</span>}
-                                    </>
-                                )}
-                            >
-                                <Input type="number" inputMode="numeric" min={0} value={settlement.amount} onChange={(e) => setSettlement({ ...settlement, amount: e.target.value })} required className={inputCls} />
-                            </Field>
-                            <Field label="Note">
-                                <Input value={settlement.note} onChange={(e) => setSettlement({ ...settlement, note: e.target.value })} placeholder="Jaise: ledger se milaya" className={inputCls} />
-                            </Field>
-                            <SubmitButton loading={busy}>Hisaab darj karein</SubmitButton>
-                        </Panel>
-                    </form>
-
-                    {position.settlements.length > 0 && (
-                        <Panel title="Hisaab history" icon={History} flush>
-                            <ul className="divide-y divide-border/60">
-                                {position.settlements.map((s: CashSettlement) => historyRow(
-                                    `${s.rowIndex}-${s.timestamp}`,
-                                    <><strong>{s.holder}</strong> · {formatDMY(s.date)}</>,
-                                    <>
-                                        {Math.round(s.amount - s.appBalance) === 0
-                                            ? 'App se bilkul mila'
-                                            : `App mein ${money(s.appBalance)} tha, farq ${s.amount - s.appBalance > 0 ? '+' : ''}${money(s.amount - s.appBalance)}`}
-                                        {s.note ? ` · ${s.note}` : ''}
-                                    </>,
-                                    <span className="text-primary">{money(s.amount)}</span>,
-                                    async () => {
-                                        const ok = await confirm({
-                                            title: 'Hisaab record delete karein?',
-                                            message: <>{s.holder} · {formatDMY(s.date)} · {money(s.amount)}. Iska adjustment (agar bana tha) alag se delete karna hoga.</>,
-                                            danger: true,
-                                        });
-                                        if (!ok) return;
-                                        run(() => deleteCashSettlement(s.rowIndex, { timestamp: s.timestamp, holder: s.holder, amount: s.amount }), 'Hisaab record deleted.');
-                                    },
-                                    `Delete hisaab ${s.holder}`
+            {(gap !== 0 || missingHolders > 0) && (
+                <Notice tone="warning">
+                    {gap !== 0 && (
+                        <p>
+                            {hasAdjustments ? 'Sudhaar lagane ke baad bhi' : 'Chanda ke balance ke muqable'} cash aur bank mein <strong>{money(Math.abs(gap))} {gap > 0 ? 'kam' : 'zyada'}</strong> darj hai.
+                        </p>
+                    )}
+                    {missingHolders > 0 && (
+                        <details className="group">
+                            <summary className={cn(summaryClass, 'justify-start gap-1.5 py-1 font-semibold')}>
+                                {missingHolders === 1 ? '1 entry mein naam chhoot gaya' : `${missingHolders} entries mein naam chhoot gaya`}
+                                <ChevronDown className="size-4 shrink-0 group-open:rotate-180" aria-hidden="true" />
+                            </summary>
+                            <ul className="space-y-1 pt-1 text-xs">
+                                {position.unassignedEntries.map((entry, index) => (
+                                    <li key={`${entry.kind}-${entry.timestamp}-${index}`}>
+                                        <Link href={entry.kind === 'chanda' ? '/admin/form-chanda' : '/admin/form-expenses'} className="font-medium underline underline-offset-2">
+                                            {entry.kind === 'chanda' ? 'Chanda' : 'Kharch'}
+                                        </Link>
+                                        {' · '}{formatDMY(entry.date)}{' · '}{entry.name}{' · '}{money(entry.amount)}
+                                    </li>
                                 ))}
                             </ul>
-                        </Panel>
+                            <p className="mt-2 text-xs">Entry edit karke cash rakhne wale ka naam ya “{BANK_CHANDA_LABEL}” chunein.</p>
+                        </details>
+                    )}
+                </Notice>
+            )}
+
+            <CashHistory position={position} />
+
+            <details className="group rounded-xl border border-border/70 bg-card">
+                <summary className={cn(summaryClass, 'px-4 py-3 text-sm font-semibold sm:px-5')}>
+                    Aur kaam <ChevronDown className="size-4 shrink-0 text-muted-foreground group-open:rotate-180" aria-hidden="true" />
+                </summary>
+                <div className="flex flex-wrap gap-2 border-t border-border/60 px-4 py-3 sm:px-5">
+                    <Button type="button" variant="outline" className="min-h-10" onClick={() => openAction({ kind: 'adjustment' })}>
+                        <Scale aria-hidden="true" /> Balance sudhaarein
+                    </Button>
+                    <Button type="button" variant="outline" className="min-h-10" onClick={() => openAction({ kind: 'holder' })}>
+                        <UserPlus aria-hidden="true" /> Naya naam jodein
+                    </Button>
+                </div>
+            </details>
+
+            {activeAction && (
+                <CashActionForm
+                    key={activeAction.kind}
+                    action={activeAction}
+                    position={position}
+                    saqlainiAvailable={saqlainiAvailable}
+                    onClose={() => setActiveAction(null)}
+                    onSave={(text) => { setActiveAction(null); setMessage(text); }}
+                    onAddName={() => openAction({ kind: 'holder' })}
+                />
+            )}
+        </div>
+    );
+}
+
+function HolderDetails({ holder, label, openingAsOf, onEditOpening }: {
+    holder: HolderBalance;
+    label: string;
+    openingAsOf: string | null;
+    onEditOpening: () => void;
+}) {
+    return (
+        <details className="group">
+            <summary className={cn(summaryClass, 'min-h-12 rounded-none px-4 py-3 hover:bg-muted/30 sm:px-5')}>
+                <span className="min-w-0 flex-1 break-words">
+                    <span className="block text-sm font-semibold">{label}</span>
+                    {!holder.listed && <span className="block text-xs text-amber-800">Naam list se bahar hai</span>}
+                    {Math.round(holder.adjusted * 100) !== 0 && (
+                        <span className="mt-0.5 block text-xs text-muted-foreground">
+                            Sudhaar shamil <strong className="tabular-nums">{holder.adjusted > 0 ? '+' : ''}{money(holder.adjusted)}</strong>
+                        </span>
+                    )}
+                    {holder.lastSettlement && (
+                        <span className="mt-0.5 block text-xs text-muted-foreground">Aakhri milaan {formatDMY(holder.lastSettlement.date)} · {money(holder.lastSettlement.amount)}</span>
+                    )}
+                </span>
+                <span className={cn('max-w-[40%] break-words text-right text-base font-bold tabular-nums', holder.balance < 0 ? 'text-destructive' : 'text-primary')}>
+                    {money(holder.balance)}
+                </span>
+                <ChevronDown className="size-4 shrink-0 text-muted-foreground group-open:rotate-180" aria-hidden="true" />
+            </summary>
+            <div className="space-y-3 bg-muted/30 px-4 py-3 text-sm sm:px-5">
+                <dl className="space-y-1.5 text-muted-foreground [&_dd]:text-foreground">
+                    <AmountLine label="Shuru ki rakam" amount={money(holder.opening)} />
+                    <AmountLine label="Chanda mila" amount={money(holder.received)} />
+                    <AmountLine label="Kharch hua" amount={money(holder.spent)} />
+                    <AmountLine label="Transfer se mila" amount={money(holder.transferredIn)} />
+                    <AmountLine label="Transfer mein diya" amount={money(holder.transferredOut)} />
+                    <AmountLine label="Balance mein sudhaar" amount={`${holder.adjusted > 0 ? '+' : ''}${money(holder.adjusted)}`} />
+                </dl>
+                {openingAsOf && (
+                    <p className="text-xs text-muted-foreground">Shuru ki rakam mein {formatDMYTime(openingAsOf)} tak ki entries shamil hain.</p>
+                )}
+                {holder.listed && (
+                    <Button type="button" variant="outline" size="sm" className="min-h-10" onClick={onEditOpening}>
+                        <Pencil aria-hidden="true" /> Shuru ki rakam badlein
+                    </Button>
+                )}
+            </div>
+        </details>
+    );
+}
+
+function CashActionForm({ action, position, saqlainiAvailable, onClose, onSave, onAddName }: {
+    action: CashAction;
+    position: CashPosition;
+    saqlainiAvailable: number | null;
+    onClose: () => void;
+    onSave: (message: string) => void;
+    onAddName: () => void;
+}) {
+    const router = useRouter();
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+    const [holderName, setHolderName] = useState('');
+    const [counted, setCounted] = useState('');
+    const holders = position.holders.filter((holder) => holder.listed);
+    const selectedHolder = holders.find((holder) => holder.name === holderName);
+    const difference = selectedHolder && counted !== '' ? Number(counted) - selectedHolder.balance : null;
+    const { kind } = action;
+    const { title, description } = actions[kind];
+    const bankSettlement = kind === 'settlement' && selectedHolder?.name === BANK_HOLDER;
+    const amountLabel = bankSettlement ? 'Bank mein Chanda ki rakam (₹)' : kind === 'settlement' ? 'Gini hui rakam (₹)' : 'Rakam (₹)';
+    const requiredNames = kind === 'transfer' ? 2 : kind === 'settlement' || kind === 'adjustment' ? 1 : 0;
+    const needsNames = holders.length < requiredNames;
+
+    async function submit(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (busy || needsNames) return;
+
+        const form = new FormData(event.currentTarget);
+        const read = (name: string) => String(form.get(name) ?? '');
+        const date = read('date');
+        const amount = read('amount');
+        const holder = read('holder');
+        const from = read('from');
+        const to = read('to');
+        setError('');
+
+        if (kind === 'transfer' && from === to) {
+            setError('Paisa jahan se aaya aur jahan gaya, dono alag chunein.');
+            return;
+        }
+
+        setBusy(true);
+        try {
+            let result;
+            let message;
+            switch (action.kind) {
+                case 'transfer':
+                    result = await addCashTransfer({ date, from, to, amount, remarks: read('note') });
+                    message = 'Transfer darj ho gaya.';
+                    break;
+                case 'settlement':
+                    result = await addCashSettlement({ date, holder, amount, note: read('note') });
+                    message = 'Hisaab darj ho gaya.';
+                    break;
+                case 'adjustment':
+                    result = await addCashAdjustment({ date, holder, amount, direction: read('direction') === 'out' ? 'out' : 'in', reason: read('reason') });
+                    message = 'Balance ka sudhaar darj ho gaya.';
+                    break;
+                case 'holder':
+                    result = await addCashHolder(read('name'));
+                    message = 'Naam jud gaya.';
+                    break;
+                case 'opening':
+                    result = await updateCashHolderOpening(action.name, Number(amount));
+                    message = 'Shuru ki rakam badal gayi.';
+                    break;
+            }
+            if (!result.success) {
+                setError(result.error || 'Entry save nahi ho paayi.');
+                return;
+            }
+            onSave(result.warning ? `${message} ${result.warning}` : message);
+            router.refresh();
+        } catch {
+            setError('Entry save nahi ho paayi. Page refresh karke dobara check karein.');
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    function personField(name: string, label: string, onChange?: (value: string) => void) {
+        return (
+            <Field label={label} htmlFor={`cash-${name}`} required>
+                <select id={`cash-${name}`} name={name} required defaultValue="" className={cashSelectClass} onChange={onChange && ((event) => onChange(event.target.value))}>
+                    <option value="" disabled>Naam ya bank chunein</option>
+                    {holders.map((holder) => <option key={holder.name} value={holder.name}>{cashHolderLabel(holder.name)}</option>)}
+                </select>
+            </Field>
+        );
+    }
+
+    return (
+        <Modal
+            open
+            onClose={onClose}
+            busy={busy}
+            title={action.kind === 'opening' ? `${title} · ${cashHolderLabel(action.name)}` : title}
+            description={needsNames ? undefined : description}
+            footer={
+                <>
+                    <Button type="button" variant="outline" size="lg" onClick={onClose} disabled={busy}>Band karein</Button>
+                    {needsNames ? (
+                        <Button type="button" size="lg" onClick={onAddName}>Naya naam jodein</Button>
+                    ) : (
+                        <SubmitButton form="cash-action-form" loading={busy} loadingText="Save ho raha hai…" className="w-auto">Darj karein</SubmitButton>
                     )}
                 </>
-            )}
-
-            {/* Handover */}
-            {tab === 'handover' && (
-                <>
-                    <form
-                        onSubmit={(e) => {
-                            e.preventDefault();
-                            run(
-                                () => addCashTransfer(transfer),
-                                'Handover saved.',
-                                () => setTransfer({ date: istToday(), from: '', to: '', amount: '', remarks: '' })
-                            );
-                        }}
-                    >
-                        <Panel
-                            title="Paisa diya / Bank mein jama kiya"
-                            description="Chanda ka paisa ek ke paas se doosre ke paas gaya - jaise Zahid ne Mushahid ko diya, ya bank mein jama kiya."
-                            icon={ArrowRightLeft}
-                            bodyClassName="space-y-4"
-                        >
-                            <div className="grid gap-4 sm:grid-cols-2">
-                                <Field label="Kisne diya" required>
-                                    {holderSelect(transfer.from, v => setTransfer({ ...transfer, from: v }), 'Chuniye...')}
-                                </Field>
-                                <Field label="Kisko mila" required>
-                                    {holderSelect(transfer.to, v => setTransfer({ ...transfer, to: v }), 'Chuniye...')}
-                                </Field>
-                                <Field label="Amount (₹)" required>
-                                    <Input type="number" inputMode="numeric" min={1} value={transfer.amount} onChange={(e) => setTransfer({ ...transfer, amount: e.target.value })} required className={inputCls} />
-                                </Field>
-                                <Field label="Date" required>
-                                    <Input type="date" value={transfer.date} onChange={(e) => setTransfer({ ...transfer, date: e.target.value })} required className={inputCls} />
-                                </Field>
-                            </div>
-                            <Field label="Remarks">
-                                <Input value={transfer.remarks} onChange={(e) => setTransfer({ ...transfer, remarks: e.target.value })} className={inputCls} />
-                            </Field>
-                            <SubmitButton loading={busy}>Handover save karein</SubmitButton>
-                        </Panel>
-                    </form>
-
-                    <Panel title="Handover history" icon={History} flush>
-                        {position.transfers.length === 0 ? (
-                            <EmptyState icon={ArrowRightLeft} title="Abhi koi handover nahi" />
-                        ) : (
-                            <ul className="divide-y divide-border/60">
-                                {position.transfers.slice(0, 50).map((t: CashTransfer) => historyRow(
-                                    `${t.rowIndex}-${t.timestamp}`,
-                                    <><strong>{t.from}</strong> → <strong>{t.to}</strong></>,
-                                    <>{formatDMY(t.date)}{t.remarks ? ` · ${t.remarks}` : ''}</>,
-                                    <span className="text-primary">{money(t.amount)}</span>,
-                                    async () => {
-                                        const ok = await confirm({
-                                            title: 'Handover delete karein?',
-                                            message: <>{t.from} → {t.to} · {money(t.amount)}</>,
-                                            danger: true,
-                                        });
-                                        if (!ok) return;
-                                        run(() => deleteCashTransfer(t.rowIndex, { timestamp: t.timestamp, from: t.from, to: t.to, amount: t.amount }), 'Handover deleted.');
-                                    },
-                                    `Delete handover ${t.from} to ${t.to}`
-                                ))}
-                            </ul>
+            }
+        >
+            {needsNames ? (
+                <p className="text-sm text-muted-foreground">
+                    {kind === 'transfer' ? 'Transfer ke liye shuru aur manzil, dono list mein darj hone chahiye.' : 'Pehle paisa rakhne wale ka naam jodein.'}
+                </p>
+            ) : (
+                <form id="cash-action-form" onSubmit={submit} className="[font-family:system-ui,sans-serif]">
+                    <fieldset disabled={busy} className="min-w-0 space-y-4">
+                        {kind === 'transfer' && (
+                            <>
+                                <div className="grid gap-4 sm:grid-cols-2">
+                                    {personField('from', 'Paisa kahan se aaya?')}
+                                    {personField('to', 'Paisa kahan gaya?')}
+                                </div>
+                                <p className="text-xs text-muted-foreground">
+                                    Naya Chanda seedha bank mein mila ho to <Link href="/admin/form-chanda" className="font-medium text-primary underline underline-offset-2">Chanda form</Link> mein “{BANK_CHANDA_LABEL}” chunein.
+                                </p>
+                            </>
                         )}
-                    </Panel>
-                </>
-            )}
-
-            {/* Adjustment: correct what one person holds - never touches the public totals */}
-            {tab === 'adjustment' && (
-                <>
-                    <form
-                        onSubmit={(e) => {
-                            e.preventDefault();
-                            run(() => addCashAdjustment(adjustment), 'Adjustment saved.', () => setAdjustment(emptyAdjustment));
-                        }}
-                    >
-                        <Panel
-                            title="Adjustment - paise daale / nikaale"
-                            description="Kisi ke paas asal mein jitna paisa hai, use yahan theek karein. Iska asar sirf us aadmi ke hisaab par hota hai - public page ke Chanda / SaqlainiApp total waise hi asli entries se bante rahenge."
-                            icon={Scale}
-                            bodyClassName="space-y-4"
-                        >
-                            <div className="grid gap-4 sm:grid-cols-2">
-                                <Field label="Kiske paas" required>
-                                    {holderSelect(adjustment.holder, v => setAdjustment({ ...adjustment, holder: v }), 'Chuniye...')}
-                                </Field>
-                                <Field label="Kya hua" required>
-                                    <Select value={adjustment.direction} onValueChange={(v) => setAdjustment({ ...adjustment, direction: v as 'in' | 'out' })}>
-                                        <SelectTrigger className={selectCls}>
-                                            <SelectValue />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                            <SelectItem value="in">Paise daale (+)</SelectItem>
-                                            <SelectItem value="out">Paise nikaale (−)</SelectItem>
-                                        </SelectContent>
-                                    </Select>
-                                </Field>
-                                <Field label="Amount (₹)" required>
-                                    <Input type="number" inputMode="numeric" min={1} value={adjustment.amount} onChange={(e) => setAdjustment({ ...adjustment, amount: e.target.value })} required className={inputCls} />
-                                </Field>
-                                <Field label="Date" required>
-                                    <Input type="date" value={adjustment.date} onChange={(e) => setAdjustment({ ...adjustment, date: e.target.value })} required className={inputCls} />
-                                </Field>
-                            </div>
-                            <Field label="Karan" required hint="Zaroori hai - baad mein yaad rakhne ke liye.">
-                                <Input value={adjustment.reason} onChange={(e) => setAdjustment({ ...adjustment, reason: e.target.value })} required placeholder="Jaise: passbook se milaya, cash ginti mein kam nikla..." className={inputCls} />
+                        {(kind === 'settlement' || kind === 'adjustment') && personField('holder', 'Kiska hisaab?', kind === 'settlement' ? setHolderName : undefined)}
+                        {kind === 'adjustment' && (
+                            <Field label="Kya karna hai?" htmlFor="cash-direction" required>
+                                <select id="cash-direction" name="direction" className={cashSelectClass}>
+                                    <option value="in">Rakam jodein (+)</option>
+                                    <option value="out">Rakam ghataayein (−)</option>
+                                </select>
                             </Field>
-                            <SubmitButton loading={busy}>Adjustment save karein</SubmitButton>
-                        </Panel>
-                    </form>
-
-                    <Panel title="Adjustment history" icon={History} flush>
-                        {position.adjustments.length === 0 ? (
-                            <EmptyState icon={Scale} title="Abhi koi adjustment nahi" />
-                        ) : (
-                            <ul className="divide-y divide-border/60">
-                                {position.adjustments.map((a: CashAdjustment) => historyRow(
-                                    `${a.rowIndex}-${a.timestamp}`,
-                                    <strong>{a.holder}</strong>,
-                                    <>{formatDMY(a.date)} · {a.reason}</>,
-                                    <span className={a.amount < 0 ? 'text-red-600' : 'text-primary'}>{a.amount > 0 ? '+' : ''}{money(a.amount)}</span>,
-                                    async () => {
-                                        const ok = await confirm({
-                                            title: 'Adjustment delete karein?',
-                                            message: <>{a.holder} · {a.amount > 0 ? '+' : ''}{money(a.amount)}</>,
-                                            danger: true,
-                                        });
-                                        if (!ok) return;
-                                        run(() => deleteCashAdjustment(a.rowIndex, { timestamp: a.timestamp, holder: a.holder, amount: a.amount }), 'Adjustment deleted.');
-                                    },
-                                    `Delete adjustment ${a.holder}`
-                                ))}
-                            </ul>
                         )}
-                    </Panel>
-                </>
-            )}
-
-            {/* New name */}
-            {tab === 'naam' && (
-                <form
-                    onSubmit={(e) => {
-                        e.preventDefault();
-                        run(() => addCashHolder(newName), 'Name added.', () => setNewName(''));
-                    }}
-                >
-                    <Panel
-                        title="Naya naam jodein"
-                        description={'Naya aadmi ₹0 se shuru hota hai. Use paisa dena ho to "Handover" se darj karein.'}
-                        icon={UserPlus}
-                        bodyClassName="space-y-4"
-                    >
-                        <Field label="Naam" required>
-                            <Input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Naam" required className={inputCls} />
-                        </Field>
-                        <SubmitButton loading={busy}>Naam add karein</SubmitButton>
-                    </Panel>
+                        {kind === 'holder' ? (
+                            <Field label="Naam" htmlFor="cash-new-name" required>
+                                <Input id="cash-new-name" name="name" maxLength={60} required className={inputCls} />
+                            </Field>
+                        ) : (
+                            <div className={cn('grid gap-4', kind !== 'opening' && 'sm:grid-cols-2')}>
+                                <Field label={amountLabel} htmlFor="cash-amount" required>
+                                    <Input
+                                        id="cash-amount"
+                                        name="amount"
+                                        type="number"
+                                        inputMode={kind === 'opening' ? 'decimal' : 'numeric'}
+                                        min={kind === 'opening' ? undefined : kind === 'settlement' ? 0 : 1}
+                                        step={kind === 'opening' ? 'any' : 1}
+                                        defaultValue={action.kind === 'opening' ? action.opening : undefined}
+                                        onChange={kind === 'settlement' ? (event) => setCounted(event.target.value) : undefined}
+                                        aria-describedby={bankSettlement ? 'cash-bank-settlement-hint' : undefined}
+                                        required
+                                        className={inputCls}
+                                    />
+                                </Field>
+                                {kind !== 'opening' && (
+                                    <Field label="Tareekh" htmlFor="cash-date" required>
+                                        <Input id="cash-date" name="date" type="date" defaultValue={istToday()} required className={cn(inputCls, 'min-w-0')} />
+                                    </Field>
+                                )}
+                            </div>
+                        )}
+                        {bankSettlement && (
+                            <p id="cash-bank-settlement-hint" className="text-xs text-muted-foreground">
+                                Bank ke kul balance mein se SaqlainiApp ka hissa{saqlainiAvailable !== null && <> <strong>{money(saqlainiAvailable)}</strong></>} ghata kar Chanda ki rakam likhein.
+                            </p>
+                        )}
+                        {kind === 'settlement' && selectedHolder && (
+                            <div className="rounded-lg bg-muted/60 px-3 py-2.5 text-sm" aria-live="polite">
+                                <p>App mein abhi <strong>{money(selectedHolder.balance)}</strong> darj hai.</p>
+                                {difference !== null && (
+                                    <p className="mt-1">
+                                        {Math.round(difference) === 0
+                                            ? 'Rakam mil rahi hai.'
+                                            : `Darj karne par ${money(Math.abs(difference))} balance ${difference > 0 ? 'mein judega' : 'se ghatega'}.`}
+                                    </p>
+                                )}
+                            </div>
+                        )}
+                        {(kind === 'transfer' || kind === 'settlement') && (
+                            <Field label="Note (optional)" htmlFor="cash-note">
+                                <Input id="cash-note" name="note" className={inputCls} />
+                            </Field>
+                        )}
+                        {kind === 'adjustment' && (
+                            <Field label="Sudhaar ka karan" htmlFor="cash-reason" required>
+                                <Input id="cash-reason" name="reason" required className={inputCls} />
+                            </Field>
+                        )}
+                    </fieldset>
+                    {error && <Notice tone="error" className="mt-4">{error}</Notice>}
                 </form>
             )}
-
-            <Modal
-                open={!!openingEdit}
-                onClose={() => setOpeningEdit(null)}
-                busy={busy}
-                size="sm"
-                title={`Opening balance - ${openingEdit?.name ?? ''}`}
-                description="Sirf galti sudhaarne ke liye. Paisa ek se doosre ke paas gaya ho to handover darj karein."
-                footer={
-                    <>
-                        <Button variant="outline" onClick={() => setOpeningEdit(null)} disabled={busy}>Cancel</Button>
-                        <Button disabled={busy} onClick={() => {
-                            if (!openingEdit) return;
-                            const edit = openingEdit;
-                            run(() => updateCashHolderOpening(edit.name, Number(edit.value)), 'Opening updated.', () => setOpeningEdit(null));
-                        }}>
-                            {busy ? <><Loader2 className="h-4 w-4 animate-spin" /> Saving...</> : 'Save'}
-                        </Button>
-                    </>
-                }
-            >
-                <Field label="Opening rakam (₹)">
-                    <Input type="number" inputMode="numeric" value={openingEdit?.value ?? ''} onChange={(e) => setOpeningEdit(o => o && { ...o, value: e.target.value })} className={inputCls} />
-                </Field>
-            </Modal>
-
-            {confirmDialog}
-        </div>
+        </Modal>
     );
 }

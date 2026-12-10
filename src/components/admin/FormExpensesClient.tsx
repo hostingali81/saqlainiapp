@@ -10,6 +10,7 @@ import { SearchableSelect } from '@/components/ui/searchable-select';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Chip, EmptyState, Field, IconButton, Modal, Notice, Panel, SubmitButton, inputCls, selectCls, textareaCls, useConfirm } from '@/components/admin/ui';
 import { formatDMY, formatDMYTime, istToday } from '@/lib/dates';
+import { cashHolderLabel } from '@/lib/cash-holder';
 import { formatIndianCurrency } from '@/lib/utils';
 
 interface FormExpensesClientProps {
@@ -164,7 +165,7 @@ export function FormExpensesClient({ existingNames, holders, openingAsOf, initia
                 <SelectValue placeholder="Chuniye..." />
             </SelectTrigger>
             <SelectContent>
-                {holders.map(h => <SelectItem key={h} value={h}>{h}</SelectItem>)}
+                {holders.map(h => <SelectItem key={h} value={h}>{cashHolderLabel(h)}</SelectItem>)}
             </SelectContent>
         </Select>
     );
@@ -217,7 +218,7 @@ export function FormExpensesClient({ existingNames, holders, openingAsOf, initia
                                 </Field>
                             </div>
 
-                            <Field label="Head" required hint="Chanda ke paise se kharch hua ho to Chanda chuniye.">
+                            <Field label="Kis fund se kharch hua?" required>
                                 {headSelect(formData.head, (value) => setFormData({ ...formData, head: value }))}
                             </Field>
 
@@ -267,7 +268,7 @@ export function FormExpensesClient({ existingNames, holders, openingAsOf, initia
                                     {entry.head === 'Chanda' && (entry.holder || needsHolder(entry)) && (
                                         <div className="mt-1.5">
                                             {entry.holder
-                                                ? <Chip tone="green">Kiske paas se: {entry.holder}</Chip>
+                                                ? <Chip tone="green">Kiske paas se: {cashHolderLabel(entry.holder)}</Chip>
                                                 : <Chip tone="red">Holder chuna nahi</Chip>}
                                         </div>
                                     )}
@@ -324,7 +325,7 @@ export function FormExpensesClient({ existingNames, holders, openingAsOf, initia
                     <Field label="Remark">
                         <Textarea value={editData.remark || ''} onChange={(e) => setEditData({ ...editData, remark: e.target.value })} className={textareaCls} />
                     </Field>
-                    <Field label="Head">
+                    <Field label="Kis fund se kharch hua?">
                         {headSelect(editData.head || 'SaqlainiApp', (value) => setEditData({ ...editData, head: value }))}
                     </Field>
                     {tracking && editData.head === 'Chanda' && (needsHolder(editData) ? (

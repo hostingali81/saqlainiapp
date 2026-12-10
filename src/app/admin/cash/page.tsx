@@ -4,7 +4,7 @@ import { redirect } from 'next/navigation';
 import { AdminShell } from '@/components/admin/AdminShell';
 import { Notice } from '@/components/admin/ui';
 import { CashClient } from '@/components/admin/CashClient';
-import { readCashPosition, BANK_HOLDER, CashPosition } from '@/lib/cash';
+import { readCashPosition, type CashPosition } from '@/lib/cash';
 import { getSaqlainiAvailable } from '@/lib/funds';
 
 export const revalidate = 0;
@@ -19,9 +19,9 @@ export default async function CashPage() {
         supabase.auth.getUser(),
         readCashPosition().then(
             (position): { position: CashPosition | null; loadError: string } => ({ position, loadError: '' }),
-            (error: any) => {
+            (error: unknown) => {
                 console.error('Error reading cash position:', error);
-                return { position: null, loadError: error?.message || 'Could not read the cash sheets.' };
+                return { position: null, loadError: error instanceof Error ? error.message : 'Could not read the cash sheets.' };
             }
         ),
         // Only used for the "bank account in total" line - the page works without it.
@@ -39,9 +39,9 @@ export default async function CashPage() {
     const saqlainiAvailable = availableResult;
 
     return (
-        <AdminShell title="Chanda Cash" subtitle="Chanda ka paisa kiske paas hai - hisaab, handover aur adjustment.">
+        <AdminShell title="Chanda aur bank" width="wide">
             {position ? (
-                <CashClient position={position} saqlainiAvailable={saqlainiAvailable} bankHolder={BANK_HOLDER} />
+                <CashClient position={position} saqlainiAvailable={saqlainiAvailable} />
             ) : (
                 <Notice tone="error">Cash ka hisaab nahi padh paaye: {loadError}</Notice>
             )}

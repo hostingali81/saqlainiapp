@@ -1,12 +1,14 @@
 import Link from 'next/link';
 import type { CashPosition } from '@/lib/cash';
-import { formatIndianCurrency } from '@/lib/utils';
+import { cashHolderLabel } from '@/lib/cash-holder';
 import { formatDMY } from '@/lib/dates';
 
-/** ₹ amount that also reads right when it is negative (somebody gave out more than they held). */
+const rupees = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 });
+
+/** Display whole rupees or paise with Indian digit grouping and a leading sign. */
 export function money(amount: number): string {
-    const rounded = Math.round(amount);
-    return `${rounded < 0 ? '−' : ''}₹${formatIndianCurrency(Math.abs(rounded))}`;
+    const magnitude = Math.round(Math.abs(amount) * 100) / 100;
+    return `${amount < 0 && magnitude > 0 ? '−' : ''}₹${rupees.format(magnitude)}`;
 }
 
 /**
@@ -34,7 +36,7 @@ export function ChandaHoldersCard({ position, saqlainiAvailable, bankHolder, sho
                 {position.holders.map(h => (
                     <div key={h.name} className="flex justify-between items-center p-3 rounded-[10px]" style={{ background: 'rgba(229, 211, 170, 0.4)' }}>
                         <span className="font-medium" style={{ color: '#4A3728' }}>
-                            {h.name}
+                            {cashHolderLabel(h.name)}
                             {!h.listed && <span className="ml-2 text-[10px] text-red-600">(list mein nahi)</span>}
                             {h.lastSettlement && (
                                 <span className="block text-[11px] font-normal" style={{ color: '#8B7355' }}>
@@ -49,7 +51,7 @@ export function ChandaHoldersCard({ position, saqlainiAvailable, bankHolder, sho
                 ))}
 
                 <div className="flex justify-between items-center px-3 pt-2 text-sm font-bold" style={{ color: '#4A3728' }}>
-                    <span>Logon ke paas kul</span>
+                    <span>Logon aur bank ke paas kul</span>
                     <span>{money(held)}</span>
                 </div>
             </div>
